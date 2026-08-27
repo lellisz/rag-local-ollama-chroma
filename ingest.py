@@ -1,21 +1,22 @@
-import argparse
+﻿import argparse
+import json
 import re
 from pathlib import Path
 
-import chromadb
+import numpy as np
 import ollama
 
 EMBED_MODEL = "nomic-embed-text"
-CHUNK_SIZE = 300      # palavras por chunk
-CHUNK_OVERLAP = 50    # palavras repetidas entre chunks consecutivos
+CHUNK_SIZE = 300
+CHUNK_OVERLAP = 50
 
 
-def load_documents(docs_dir: Path) -> list[tuple[str, str]]:
+def load_documents(docs_dir: Path):
     paths = sorted(docs_dir.glob("*.md")) + sorted(docs_dir.glob("*.txt"))
     return [(p.name, p.read_text(encoding="utf-8")) for p in paths]
 
 
-def chunk_text(text: str, size: int = CHUNK_SIZE, overlap: int = CHUNK_OVERLAP) -> list[str]:
+def chunk_text(text, size=CHUNK_SIZE, overlap=CHUNK_OVERLAP):
     words = re.split(r"\s+", text.strip())
     chunks, start = [], 0
     while start < len(words):
@@ -27,31 +28,26 @@ def chunk_text(text: str, size: int = CHUNK_SIZE, overlap: int = CHUNK_OVERLAP) 
     return chunks
 
 
-def main(docs_dir: str, db_dir: str, collection_name: str) -> None:
-    client = chromadb.PersistentClient(path=db_dir)
-    collection = client.get_or_create_collection(collection_name)
-
+def main(docs_dir: str, db_path: str):
     docs = load_documents(Path(docs_dir))
     if not docs:
         raise SystemExit(f"nenhum .md/.txt encontrado em {docs_dir}")
 
-    ids, texts, metadatas, embeddings = [], [], [], []
+    records, vectors = [], []
     for source, content in docs:
         for i, chunk in enumerate(chunk_text(content)):
             vector = ollama.embeddings(model=EMBED_MODEL, prompt=chunk)["embedding"]
-            ids.append(f"{source}::{i}")
-            texts.append(chunk)
-            metadatas.append({"source": source, "chunk_index": i})
-            embeddings.append(vector)
+            records.append({"source": source, "chunk_index": i, "text": chunk})
+            vectors.append(vector)
 
-    collection.upsert(ids=ids, documents=texts, metadatas=metadatas, embeddings=embeddings)
-    print(f"{len(ids)} chunks indexados em '{db_dir}' (collection='{collection_name}')")
+    np.save(f"{db_path}.npy", np.array(vectors, dtype=np.float32))
+    Path(f"{db_path}.json").write_text(json.dumps(records, ensure_ascii=False, indent=2))
+    print(f"{len(records)} chunks indexados em {db_path}.npy / {db_path}.json")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--docs", default="sample_docs")
-    parser.add_argument("--db", default="chroma_db")
-    parser.add_argument("--collection", default="aif_notes")
+    parser.add_argument("--db", default="vector_store")
     args = parser.parse_args()
-    main(args.docs, args.db, args.collection)
+    main(args.docs, args.db)
